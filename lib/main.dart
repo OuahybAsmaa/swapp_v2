@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'features/rfid/views/pages/rfid_readers_page.dart';
-import 'features/rfid/views/pages/epc_write_page.dart';
 import 'features/rfid/providers/rfid_provider.dart';
 
 void main() {

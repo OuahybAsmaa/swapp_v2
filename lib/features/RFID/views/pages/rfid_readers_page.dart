@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/rfid_provider.dart';
 import '../../models/rfid_reader_model.dart';
 import 'epc_write_page.dart';
+import '../inventory/inventory_page.dart';
 
 class RfidReadersPage extends ConsumerWidget {
   const RfidReadersPage({Key? key}) : super(key: key);
@@ -31,34 +32,68 @@ class RfidReadersPage extends ConsumerWidget {
           if (rfidState.error != null) _buildErrorBanner(rfidState.error!),
           if (rfidState.message != null) _buildMessageBanner(rfidState.message!),
 
-          // ✅ NOUVEAU — Bouton vers EpcWritePage quand connecté
+          // ── Boutons Inventaire + EPC quand connecté ──
           if (rfidState.connectedReader != null)
             Padding(
-              padding: const EdgeInsets.all(12),
-              child: SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  // ── Bouton Inventaire ──
+                  Expanded(
+                    child: SizedBox(
+                      height: 50,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.blue,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        icon: const Icon(Icons.inventory_2, color: Colors.white),
+                        label: const Text(
+                          'Inventaire',
+                          style: TextStyle(color: Colors.white, fontSize: 15),
+                        ),
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const InventoryPage(),
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
-                  icon: const Icon(Icons.edit, color: Colors.white),
-                  label: const Text(
-                    'Aller à l\'écriture EPC →',
-                    style: TextStyle(color: Colors.white, fontSize: 16),
-                  ),
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const EpcWritePage(),
+                  const SizedBox(width: 10),
+                  // ── Bouton Écriture EPC ──
+                  Expanded(
+                    child: SizedBox(
+                      height: 50,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        icon: const Icon(Icons.edit, color: Colors.white),
+                        label: const Text(
+                          'Écriture EPC',
+                          style: TextStyle(color: Colors.white, fontSize: 15),
+                        ),
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const EpcWritePage(),
+                            ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  ),
+                ],
               ),
             ),
 
@@ -99,7 +134,8 @@ class RfidReadersPage extends ConsumerWidget {
             TextButton.icon(
               icon: state.isLoading
                   ? const SizedBox(
-                width: 16, height: 16,
+                width: 16,
+                height: 16,
                 child: CircularProgressIndicator(
                   strokeWidth: 2, color: Colors.red,
                 ),
@@ -160,7 +196,10 @@ class RfidReadersPage extends ConsumerWidget {
           children: [
             CircularProgressIndicator(),
             SizedBox(height: 16),
-            Text('Recherche des lecteurs RFID...', style: TextStyle(fontSize: 16)),
+            Text(
+              'Recherche des lecteurs RFID...',
+              style: TextStyle(fontSize: 16),
+            ),
           ],
         ),
       );
@@ -207,7 +246,8 @@ class RfidReadersPage extends ConsumerWidget {
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                 decoration: BoxDecoration(
                   color: Colors.blue,
                   borderRadius: BorderRadius.circular(20),
@@ -262,7 +302,8 @@ class RfidReadersPage extends ConsumerWidget {
               : (state.isLoading ? Colors.grey : Colors.blue),
           child: state.isLoading && !isConnected
               ? const SizedBox(
-            width: 20, height: 20,
+            width: 20,
+            height: 20,
             child: CircularProgressIndicator(
               color: Colors.white, strokeWidth: 2,
             ),
@@ -280,7 +321,10 @@ class RfidReadersPage extends ConsumerWidget {
         subtitle: Text('Adresse : ${reader.address}'),
         trailing: isConnected
             ? const Chip(
-          label: Text('Connecté', style: TextStyle(color: Colors.white)),
+          label: Text(
+            'Connecté',
+            style: TextStyle(color: Colors.white),
+          ),
           backgroundColor: Colors.green,
         )
             : SizedBox(
@@ -303,7 +347,8 @@ class RfidReadersPage extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 SizedBox(
-                  width: 14, height: 14,
+                  width: 14,
+                  height: 14,
                   child: CircularProgressIndicator(
                     color: Colors.white, strokeWidth: 2,
                   ),

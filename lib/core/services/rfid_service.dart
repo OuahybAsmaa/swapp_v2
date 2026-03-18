@@ -1,12 +1,11 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 
 class RfidService {
-  static const _methodChannel =
-  MethodChannel('com.example.swapp_v2/rfid');
-  static const _eventChannel =
-  EventChannel('com.example.swapp_v2/rfid_events');
+  static const _methodChannel = MethodChannel('com.example.swapp_v2/rfid');
+  static const _eventChannel  = EventChannel('com.example.swapp_v2/rfid_events');
 
-  // ✅ Callback appelé quand bouton TC52 pressé
+
   Function()? onScanButtonPressed;
 
   RfidService() {
@@ -17,15 +16,14 @@ class RfidService {
     });
   }
 
+
   Future<List<Map<String, String>>> getAvailableReaders() async {
-    final List result =
-    await _methodChannel.invokeMethod('getAvailableReaders');
+    final List result = await _methodChannel.invokeMethod('getAvailableReaders');
     return result.map((e) => Map<String, String>.from(e)).toList();
   }
 
   Future<String> connect(String readerName) async {
-    return await _methodChannel
-        .invokeMethod('connect', {'readerName': readerName});
+    return await _methodChannel.invokeMethod('connect', {'readerName': readerName});
   }
 
   Future<String> disconnect() async {
@@ -43,6 +41,26 @@ class RfidService {
     });
   }
 
-  Stream<dynamic> get tagStream =>
-      _eventChannel.receiveBroadcastStream();
+
+  Stream<dynamic> get tagStream => _eventChannel.receiveBroadcastStream();
+
+
+  Future<int> getBatteryLevel() async {
+    return await _methodChannel.invokeMethod('getBatteryLevel');
+  }
+
+  Future<String> startInventory() async {
+    return await _methodChannel.invokeMethod('startInventory');
+  }
+
+  Future<String> stopInventory() async {
+    return await _methodChannel.invokeMethod('stopInventory');
+  }
+
+  Future<String> configureMemoryBank(String memoryBank) async {
+    return await _methodChannel.invokeMethod(
+      'configureMemoryBank',
+      {'memoryBank': memoryBank},
+    );
+  }
 }

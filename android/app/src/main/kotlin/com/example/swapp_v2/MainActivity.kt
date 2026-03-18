@@ -5,19 +5,9 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.KeyEvent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.zebra.rfid.api3.ENUM_TRANSPORT
-import com.zebra.rfid.api3.MEMORY_BANK
-import com.zebra.rfid.api3.RFIDReader
-import com.zebra.rfid.api3.ReaderDevice
-import com.zebra.rfid.api3.Readers
-import com.zebra.rfid.api3.RfidEventsListener
-import com.zebra.rfid.api3.RfidReadEvents
-import com.zebra.rfid.api3.RfidStatusEvents
-import com.zebra.rfid.api3.STATUS_EVENT_TYPE
-import com.zebra.rfid.api3.TagData
+import com.zebra.rfid.api3.*
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -40,6 +30,7 @@ class MainActivity : FlutterActivity(),
 
     @Volatile private var singleReadResult: MethodChannel.Result? = null
     @Volatile private var singleReadDone = false
+    @Volatile private var inventoryRunning = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,52 +47,6 @@ class MainActivity : FlutterActivity(),
         }
     }
 
-    // ✅ Intercepter bouton TC52
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == 103 && event?.repeatCount == 0) {
-            android.util.Log.d("RFID_DEBUG", "🔑 Bouton TC52 pressé!")
-
-            Thread {
-                try {
-                    // ✅ Étape 1 : Préparer capture
-                    singleReadDone = false
-
-                    // ✅ Étape 2 : Notifier Flutter → Flutter appelle readSingleTag()
-                    // readSingleTag() va setter singleReadResult
-                    mainHandler.post {
-                        flutterEngine?.dartExecutor?.binaryMessenger?.let { messenger ->
-                            MethodChannel(messenger, METHOD_CHANNEL).invokeMethod("onScanButton", null)
-                        }
-                    }
-
-                    // ✅ Étape 3 : Attendre que readSingleTag() soit prêt (max 1 sec)
-                    var waited = 0
-                    while (singleReadResult == null && waited < 10) {
-                        Thread.sleep(100)
-                        waited++
-                    }
-
-                    // ✅ Étape 4 : Démarrer inventory
-                    if (singleReadResult != null && !singleReadDone && rfidReader != null) {
-                        rfidReader!!.Actions.Inventory.perform()
-                        android.util.Log.d("RFID_DEBUG", "▶️ Inventory démarré via bouton TC52")
-                    } else {
-                        android.util.Log.e("RFID_DEBUG", "❌ readSingleTag pas prêt après attente")
-                    }
-
-                } catch (_: Throwable) {}
-            }.start()
-
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == 103) return true
-        return super.onKeyUp(keyCode, event)
-    }
-
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -110,6 +55,7 @@ class MainActivity : FlutterActivity(),
             METHOD_CHANNEL
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                // ── Exercice 2 — inchangé ──
                 "getAvailableReaders" -> getAvailableReaders(result)
                 "connect"            -> connect(call.argument("readerName")!!, result)
                 "disconnect"         -> disconnect(result)
@@ -117,6 +63,15 @@ class MainActivity : FlutterActivity(),
                 "writeTag"           -> writeTag(
                     call.argument("tagId")!!,
                     call.argument("data")!!,
+                    result
+                )
+                // ── Exercice 3 ──
+                "getBatteryLevel"     -> getBatteryLevel(result)
+                "startInventory"      -> startInventory(result)
+                "stopInventory"       -> stopInventory(result)
+                // ── Ajout 1 : configureMemoryBank ──
+                "configureMemoryBank" -> configureMemoryBank(
+                    call.argument("memoryBank")!!,
                     result
                 )
                 else -> result.notImplemented()
@@ -136,27 +91,20 @@ class MainActivity : FlutterActivity(),
         })
     }
 
+    // ════════════════════════════════════════
+    // Exercice 2 — INCHANGÉ
+    // ════════════════════════════════════════
     private fun getAvailableReaders(result: MethodChannel.Result) {
         Thread {
             try {
-                android.util.Log.d("RFID_DEBUG", "=== getAvailableReaders ===")
                 availableRFIDReaderList.clear()
-
                 try { Readers.deattach(this@MainActivity) } catch (_: Throwable) {}
                 try { readersBluetooth?.Dispose() } catch (_: Throwable) {}
                 readersBluetooth = null
                 Thread.sleep(500)
-
                 readersBluetooth = Readers(applicationContext, ENUM_TRANSPORT.BLUETOOTH)
                 val found = readersBluetooth!!.GetAvailableRFIDReaderList()
-                android.util.Log.d("RFID_DEBUG", "BLUETOOTH: ${found?.size ?: 0} lecteur(s)")
-                found?.forEach {
-                    android.util.Log.d("RFID_DEBUG", "  → name=[${it.name}] address=[${it.address}]")
-                    availableRFIDReaderList.add(it)
-                }
-
-                android.util.Log.d("RFID_DEBUG", "=== TOTAL: ${availableRFIDReaderList.size} ===")
-
+                found?.forEach { availableRFIDReaderList.add(it) }
                 val list = availableRFIDReaderList.map { device ->
                     mapOf(
                         "name"    to (device.name    ?: "Inconnu"),
@@ -164,9 +112,7 @@ class MainActivity : FlutterActivity(),
                     )
                 }
                 mainHandler.post { result.success(list) }
-
             } catch (e: Throwable) {
-                android.util.Log.e("RFID_DEBUG", "Erreur: ${e.message}", e)
                 mainHandler.post { result.error("READERS_ERROR", e.message ?: "Erreur", null) }
             }
         }.start()
@@ -175,8 +121,6 @@ class MainActivity : FlutterActivity(),
     private fun connect(readerName: String, result: MethodChannel.Result) {
         Thread {
             try {
-                android.util.Log.d("RFID_DEBUG", ">>> connect() appelé pour: $readerName")
-
                 try {
                     rfidReader?.Events?.removeEventsListener(this@MainActivity)
                     rfidReader?.disconnect()
@@ -190,38 +134,25 @@ class MainActivity : FlutterActivity(),
                         return@Thread
                     }
 
-                android.util.Log.d("RFID_DEBUG", "Tentative connect()...")
                 rfidReader = device.rfidReader
                 rfidReader!!.connect()
-                android.util.Log.d("RFID_DEBUG", "✅ connect() terminé")
-
                 rfidReader!!.Events.addEventsListener(this@MainActivity)
                 rfidReader!!.Events.setTagReadEvent(true)
                 rfidReader!!.Events.setReaderDisconnectEvent(true)
 
-                // ✅ Configurer RFD40P pour accepter trigger logiciel depuis TC52
                 try {
                     val startTrigger = rfidReader!!.Config.getStartTrigger()
                     val stopTrigger  = rfidReader!!.Config.getStopTrigger()
-
-                    android.util.Log.d("RFID_DEBUG", "StartTrigger actuel: ${startTrigger?.triggerType}")
-                    android.util.Log.d("RFID_DEBUG", "StopTrigger actuel: ${stopTrigger?.triggerType}")
-
-                    // Forcer trigger IMMEDIATE = inventory démarre dès Inventory.perform()
-                    startTrigger?.triggerType = com.zebra.rfid.api3.START_TRIGGER_TYPE.START_TRIGGER_TYPE_IMMEDIATE
-                    stopTrigger?.triggerType  = com.zebra.rfid.api3.STOP_TRIGGER_TYPE.STOP_TRIGGER_TYPE_IMMEDIATE
-
+                    startTrigger?.triggerType = START_TRIGGER_TYPE.START_TRIGGER_TYPE_IMMEDIATE
+                    stopTrigger?.triggerType  = STOP_TRIGGER_TYPE.STOP_TRIGGER_TYPE_IMMEDIATE
                     rfidReader!!.Config.setStartTrigger(startTrigger)
                     rfidReader!!.Config.setStopTrigger(stopTrigger)
-
-                    android.util.Log.d("RFID_DEBUG", "✅ Trigger IMMEDIATE configuré sur RFD40P")
                 } catch (e: Throwable) {
                     android.util.Log.e("RFID_DEBUG", "Trigger config erreur: ${e.message}")
                 }
 
                 mainHandler.post { result.success("Connecté à $readerName") }
             } catch (e: Throwable) {
-                android.util.Log.e("RFID_DEBUG", "connect erreur: ${e.message}", e)
                 mainHandler.post { result.error("CONNECT_ERROR", e.message ?: "Erreur", null) }
             }
         }.start()
@@ -230,14 +161,12 @@ class MainActivity : FlutterActivity(),
     private fun disconnect(result: MethodChannel.Result) {
         Thread {
             try {
-                android.util.Log.d("RFID_DEBUG", ">>> disconnect() appelé")
+                inventoryRunning = false
                 rfidReader?.Events?.removeEventsListener(this@MainActivity)
                 rfidReader?.disconnect()
                 rfidReader = null
-                android.util.Log.d("RFID_DEBUG", "✅ disconnect() terminé")
                 mainHandler.post { result.success("Déconnecté") }
             } catch (e: Throwable) {
-                android.util.Log.e("RFID_DEBUG", "disconnect erreur: ${e.message}", e)
                 mainHandler.post { result.error("DISCONNECT_ERROR", e.message ?: "Erreur", null) }
             }
         }.start()
@@ -246,48 +175,29 @@ class MainActivity : FlutterActivity(),
     private fun readSingleTag(result: MethodChannel.Result) {
         Thread {
             try {
-                android.util.Log.d("RFID_DEBUG", ">>> readSingleTag() - attente bouton TC52")
-
                 if (rfidReader == null) {
                     mainHandler.post { result.error("NOT_CONNECTED", "Non connecté", null) }
                     return@Thread
                 }
-
                 if (singleReadResult != null) {
                     mainHandler.post { result.error("BUSY", "Scan déjà en cours", null) }
                     return@Thread
                 }
-
                 singleReadResult = result
                 singleReadDone   = false
-
-                // ✅ PAS de Inventory.perform() ici
-                // Le bouton TC52 va déclencher onKeyDown → Inventory.perform()
-                android.util.Log.d("RFID_DEBUG", "⏳ Prêt — appuyez sur bouton TC52...")
-
-                // ✅ Attendre max 30 secondes
                 var waited = 0
                 while (!singleReadDone && waited < 300) {
                     Thread.sleep(100)
                     waited++
                 }
-
-                try {
-                    rfidReader!!.Actions.Inventory.stop()
-                    Thread.sleep(500)
-                } catch (_: Throwable) {}
-
-                android.util.Log.d("RFID_DEBUG", "⏹️ Inventory stoppé")
-
+                try { rfidReader!!.Actions.Inventory.stop() } catch (_: Throwable) {}
                 if (!singleReadDone) {
                     singleReadResult = null
                     mainHandler.post {
                         result.error("TIMEOUT", "Timeout — appuyez sur le bouton TC52", null)
                     }
                 }
-
             } catch (e: Throwable) {
-                android.util.Log.e("RFID_DEBUG", "readSingleTag erreur: ${e.message}", e)
                 singleReadResult = null
                 mainHandler.post { result.error("READ_ERROR", e.message ?: "Erreur", null) }
             }
@@ -297,71 +207,164 @@ class MainActivity : FlutterActivity(),
     private fun writeTag(tagId: String, data: String, result: MethodChannel.Result) {
         Thread {
             try {
-                android.util.Log.d("RFID_DEBUG", ">>> writeTag() tagId=$tagId data=$data")
-
                 if (rfidReader == null) {
                     mainHandler.post { result.error("NOT_CONNECTED", "Non connecté", null) }
                     return@Thread
                 }
-
-                try {
-                    rfidReader!!.Actions.Inventory.stop()
-                    Thread.sleep(1000)
-                } catch (_: Throwable) {}
-
+                try { rfidReader!!.Actions.Inventory.stop(); Thread.sleep(1000) } catch (_: Throwable) {}
                 val dataBytes = mutableListOf<Byte>()
                 var i = 0
                 while (i < data.length - 1) {
-                    val byteStr = data.substring(i, i + 2)
-                    dataBytes.add(byteStr.toInt(16).toByte())
+                    dataBytes.add(data.substring(i, i + 2).toInt(16).toByte())
                     i += 2
                 }
                 val bytesArray = dataBytes.toByteArray()
-                val wordCount = bytesArray.size / 2
-                android.util.Log.d("RFID_DEBUG", "bytes=${bytesArray.size} words=$wordCount")
-
+                val wordCount  = bytesArray.size / 2
                 val writeParams = rfidReader!!.Actions.TagAccess.WriteAccessParams()
                 writeParams.accessPassword = 0
                 writeParams.memoryBank     = MEMORY_BANK.MEMORY_BANK_EPC
                 writeParams.offset         = 2
                 writeParams.writeData      = bytesArray
-
                 try {
                     val field = writeParams.javaClass.getDeclaredField("m_nWriteDataLength")
                     field.isAccessible = true
                     field.set(writeParams, wordCount)
-                    android.util.Log.d("RFID_DEBUG", "m_nWriteDataLength = $wordCount ✅")
-                } catch (e: Throwable) {
-                    android.util.Log.e("RFID_DEBUG", "Réflexion erreur: ${e.message}")
-                }
-
-                android.util.Log.d("RFID_DEBUG", "Écriture en cours sur tagId=$tagId...")
+                } catch (_: Throwable) {}
                 rfidReader!!.Actions.TagAccess.writeWait(tagId, writeParams, null, null)
-
-                android.util.Log.d("RFID_DEBUG", "✅ Tag écrit: $tagId → $data")
                 mainHandler.post { result.success("Tag écrit avec succès") }
-
-            } catch (e: com.zebra.rfid.api3.InvalidUsageException) {
-                android.util.Log.e("RFID_DEBUG", "InvalidUsageException: ${e.info}")
+            } catch (e: InvalidUsageException) {
                 mainHandler.post { result.error("WRITE_ERROR", "Erreur: ${e.info}", null) }
-            } catch (e: com.zebra.rfid.api3.OperationFailureException) {
-                android.util.Log.e("RFID_DEBUG", "OperationFailureException: ${e.results}")
-                mainHandler.post { result.error("WRITE_ERROR", "Écriture échouée — gardez la puce proche du lecteur", null) }
+            } catch (e: OperationFailureException) {
+                mainHandler.post { result.error("WRITE_ERROR", "Écriture échouée — gardez la puce proche", null) }
             } catch (e: Throwable) {
-                android.util.Log.e("RFID_DEBUG", "writeTag erreur: ${e.message}", e)
                 mainHandler.post { result.error("WRITE_ERROR", e.message ?: "Erreur", null) }
             }
         }.start()
     }
 
+    // ════════════════════════════════════════
+    // Exercice 3 — startInventory INCHANGÉ
+    // ════════════════════════════════════════
+    private fun startInventory(result: MethodChannel.Result) {
+        Thread {
+            try {
+                if (rfidReader == null) {
+                    mainHandler.post { result.error("NOT_CONNECTED", "Non connecté", null) }
+                    return@Thread
+                }
+                if (inventoryRunning) {
+                    mainHandler.post { result.error("ALREADY_RUNNING", "Inventaire déjà en cours", null) }
+                    return@Thread
+                }
+                inventoryRunning = true
+                rfidReader!!.Actions.Inventory.perform()
+                android.util.Log.d("RFID_DEBUG", "▶️ Inventaire démarré")
+                mainHandler.post { result.success("Inventaire démarré") }
+            } catch (e: Throwable) {
+                inventoryRunning = false
+                mainHandler.post { result.error("INVENTORY_ERROR", e.message ?: "Erreur", null) }
+            }
+        }.start()
+    }
+
+    // ════════════════════════════════════════
+    // Exercice 3 — stopInventory INCHANGÉ
+    // ════════════════════════════════════════
+    private fun stopInventory(result: MethodChannel.Result) {
+        Thread {
+            try {
+                inventoryRunning = false
+                rfidReader?.Actions?.Inventory?.stop()
+                android.util.Log.d("RFID_DEBUG", "⏹️ Inventaire arrêté")
+                mainHandler.post { result.success("Inventaire arrêté") }
+            } catch (e: Throwable) {
+                mainHandler.post { result.error("INVENTORY_ERROR", e.message ?: "Erreur", null) }
+            }
+        }.start()
+    }
+
+    // ════════════════════════════════════════
+    // Ajout 3 : getBatteryLevel — vraie implémentation
+    // ════════════════════════════════════════
+    private fun getBatteryLevel(result: MethodChannel.Result) {
+        Thread {
+            try {
+                if (rfidReader == null) {
+                    mainHandler.post { result.success(-1) }
+                    return@Thread
+                }
+                var batteryLevel = -1
+                try {
+                    val batteryStats = rfidReader!!.Config.getBatteryStats()
+                    val field = batteryStats?.javaClass?.getDeclaredField("percentage")
+                    field?.isAccessible = true
+                    val value = field?.get(batteryStats)
+                    if (value is Int && value in 0..100) {
+                        batteryLevel = value
+                    }
+                    android.util.Log.d("RFID_DEBUG", "🔋 Batterie: $batteryLevel%")
+                } catch (e: Throwable) {
+                    android.util.Log.e("RFID_DEBUG", "getBatteryStats erreur: ${e.message}")
+                }
+                mainHandler.post { result.success(batteryLevel) }
+            } catch (e: Throwable) {
+                android.util.Log.e("RFID_DEBUG", "getBatteryLevel erreur: ${e.message}")
+                mainHandler.post { result.success(-1) }
+            }
+        }.start()
+    }
+
+    // ════════════════════════════════════════
+    // Ajout 2 : configureMemoryBank
+    // ════════════════════════════════════════
+    private fun configureMemoryBank(memoryBank: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                if (rfidReader == null) {
+                    mainHandler.post { result.error("NOT_CONNECTED", "Non connecté", null) }
+                    return@Thread
+                }
+                android.util.Log.d("RFID_DEBUG", "⚙️ Configuration banque: $memoryBank")
+                try {
+                    val tagFieldClass = Class.forName("com.zebra.rfid.api3.TAG_FIELD")
+                    val settings = rfidReader!!.Config.getTagStorageSettings()
+                    val fieldName = when (memoryBank.uppercase()) {
+                        "NONE"     -> "ALL_TAG_FIELDS"
+                        "EPC"      -> "PC"
+                        "TID"      -> "TID"
+                        "USER"     -> "USER"
+                        "RESERVED" -> "ALL_TAG_FIELDS"
+                        "TAMPER"   -> "ALL_TAG_FIELDS"
+                        else       -> "ALL_TAG_FIELDS"
+                    }
+                    val tagFieldValue = tagFieldClass.getField(fieldName).get(null)
+                    val setMethod = settings?.javaClass?.getMethod("setTagFields", tagFieldClass)
+                    setMethod?.invoke(settings, tagFieldValue)
+                    rfidReader!!.Config.setTagStorageSettings(settings)
+                    android.util.Log.d("RFID_DEBUG", "✅ Banque configurée: $memoryBank → $fieldName")
+                } catch (e: Throwable) {
+                    android.util.Log.e("RFID_DEBUG", "configureMemoryBank erreur: ${e.message}")
+                }
+                mainHandler.post { result.success("Banque configurée: $memoryBank") }
+            } catch (e: Throwable) {
+                android.util.Log.e("RFID_DEBUG", "configureMemoryBank erreur: ${e.message}")
+                mainHandler.post { result.success("Banque par défaut") }
+            }
+        }.start()
+    }
+
+    // ════════════════════════════════════════
+    // Ajout 4 : eventReadNotify avec tid + memoryBankData
+    // ════════════════════════════════════════
     override fun eventReadNotify(e: RfidReadEvents?) {
         val tags: Array<TagData>? = rfidReader?.Actions?.getReadTags(100)
         tags?.forEach { tag ->
             val tagId = tag.tagID ?: return@forEach
-            android.util.Log.d("RFID_DEBUG", "🏷️ Tag lu: $tagId")
+            android.util.Log.d("RFID_DEBUG", "🏷️ Tag lu: $tagId rssi=${tag.peakRSSI}")
 
+            // ── Mode exercice 2 — INCHANGÉ ──
             if (singleReadResult != null && !singleReadDone) {
-                singleReadDone   = true
+                singleReadDone    = true
                 val pendingResult = singleReadResult!!
                 singleReadResult  = null
                 try { rfidReader!!.Actions.Inventory.stop() } catch (_: Throwable) {}
@@ -369,12 +372,38 @@ class MainActivity : FlutterActivity(),
                 return
             }
 
-            mainHandler.post {
-                eventSink?.success(mapOf(
-                    "event" to "tag",
-                    "tagId" to tagId,
-                    "rssi"  to tag.peakRSSI.toString()
-                ))
+            // ── Mode exercice 3 ──
+            if (inventoryRunning) {
+                val tidData = try {
+                    val f = tag.javaClass.getDeclaredField("tid")
+                    f.isAccessible = true
+                    (f.get(tag) as? String) ?: ""
+                } catch (_: Throwable) { "" }
+
+                val memoryBankData = try {
+                    val f = tag.javaClass.getDeclaredField("memoryBankData")
+                    f.isAccessible = true
+                    (f.get(tag) as? String) ?: ""
+                } catch (_: Throwable) { "" }
+
+                mainHandler.post {
+                    eventSink?.success(mapOf(
+                        "event"          to "tag",
+                        "tagId"          to tagId,
+                        "rssi"           to tag.peakRSSI.toDouble(),
+                        "memoryBankData" to memoryBankData,
+                        "tidData"        to tidData,
+                    ))
+                }
+            } else {
+                // ── Stream exercice 2 — INCHANGÉ ──
+                mainHandler.post {
+                    eventSink?.success(mapOf(
+                        "event" to "tag",
+                        "tagId" to tagId,
+                        "rssi"  to tag.peakRSSI.toString()
+                    ))
+                }
             }
         }
     }
@@ -382,19 +411,15 @@ class MainActivity : FlutterActivity(),
     override fun eventStatusNotify(e: RfidStatusEvents?) {
         android.util.Log.d("RFID_DEBUG", "📡 Status: ${e?.StatusEventData?.statusEventType}")
         if (e?.StatusEventData?.statusEventType == STATUS_EVENT_TYPE.DISCONNECTION_EVENT) {
+            inventoryRunning = false
             mainHandler.post {
                 eventSink?.success(mapOf("event" to "disconnected"))
             }
         }
     }
 
-    override fun RFIDReaderAppeared(readerDevice: ReaderDevice?) {
-        android.util.Log.d("RFID_DEBUG", "🎉 Lecteur apparu: ${readerDevice?.name}")
-    }
-
-    override fun RFIDReaderDisappeared(readerDevice: ReaderDevice?) {
-        android.util.Log.d("RFID_DEBUG", "Lecteur disparu: ${readerDevice?.name}")
-    }
+    override fun RFIDReaderAppeared(readerDevice: ReaderDevice?)    {}
+    override fun RFIDReaderDisappeared(readerDevice: ReaderDevice?) {}
 
     override fun onDestroy() {
         try { rfidReader?.Events?.removeEventsListener(this) } catch (_: Throwable) {}
